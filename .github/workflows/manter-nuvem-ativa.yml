@@ -1,0 +1,41 @@
+name: Manter a nuvem ativa
+
+# O Supabase gratuito pausa o projeto depois de 7 dias com pouca atividade no banco.
+# Algumas vezes por dia, faz a mesma consulta da pagina de nota compartilhada, com um link que nao existe:
+# passa pelo banco, nao le nem altera nenhuma nota. Usa so a chave publica que ja esta no app.
+# Se falhar, o GitHub avisa por e-mail.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  consulta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Consultar o banco
+        run: |
+          url=$(grep -oP 'SUPA_URL = "\K[^"]+' docs/ver.js)
+          key=$(grep -oP 'SUPA_KEY = "\K[^"]+' docs/ver.js)
+          auth=()
+          case "$key" in eyJ*) auth=(-H "Authorization: Bearer $key");; esac
+          for i in 1 2 3; do
+            curl -fsS --retry 4 --retry-all-errors --retry-delay 20 --max-time 30 -o /dev/null -w "consulta $i: %{http_code}\n" \
+              -H "apikey: $key" "${auth[@]}" -H 'Content-Type: application/json' \
+              -d "{\"token\":\"manter-ativo-$i\"}" "$url/rest/v1/rpc/get_share"
+          done
+
+      # o GitHub desliga tarefas agendadas depois de 60 dias sem mexer no repositorio; isto renova o prazo
+      - name: Renovar o agendamento
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/manter-nuvem-ativa.yml/enable"

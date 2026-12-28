@@ -1,0 +1,66 @@
+name: Testar o instalador (nao publica)
+
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['app/**', 'release/**', '.github/workflows/teste-instalador.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  teste:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Montar o ForeverNote
+        shell: pwsh
+        run: ./release/build-release.ps1
+
+      - name: Montar o instalador (.exe)
+        shell: pwsh
+        run: ./release/build-setup.ps1
+
+      - name: Instalar, atualizar e desinstalar
+        shell: pwsh
+        run: ./release/test-setup.ps1
+
+      - name: A animacao pisca?
+        shell: powershell
+        run: ./release/test-piscada.ps1
+
+      - name: Fotos das telas do instalador
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $ver = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force fotos | Out-Null
+          function Foto($n) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD/fotos/$n.png"); $g.Dispose(); $bmp.Dispose()
+          }
+          $sh = New-Object -ComObject WScript.Shell
+          # volta 1: instalacao nova; volta 2: ja instalado (mostra atualizar / desinstalar)
+          foreach ($volta in 1, 2) {
+            $p = Start-Process "out/ForeverNote-Setup-v$ver.exe" -PassThru
+            Start-Sleep 6
+            foreach ($i in 1..4) { Foto "$volta-boasvindas-$i"; Start-Sleep -Milliseconds 400 }
+            foreach ($k in 1..4) { $null = $sh.AppActivate('Instalar o ForeverNote'); Start-Sleep -Milliseconds 500; $sh.SendKeys('~'); Start-Sleep 1; Foto "$volta-passo-$k" }
+            Start-Sleep 20; Foto "$volta-fim"
+            Get-Process | Where-Object { $_.ProcessName -like 'ForeverNote*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instalador-e-fotos
+          path: |
+            out/ForeverNote-Setup-v*.exe
+            fotos/*.png
+          retention-days: 7

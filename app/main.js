@@ -145,6 +145,13 @@ function boundsVisible(b) {
   });
 }
 
+/* maximize() também mostra a janela: só pode ser chamado com a página pronta, senão ela pisca vazia ao abrir */
+let maximizarAoMostrar = false;
+function mostrarJanela() {
+  if (maximizarAoMostrar) { maximizarAoMostrar = false; win.maximize(); }
+  win.show();
+}
+
 function createWindow() {
   const st = config.window || {};
   const opts = {
@@ -158,13 +165,13 @@ function createWindow() {
   };
   if (st.bounds && boundsVisible(st.bounds)) Object.assign(opts, st.bounds);
   win = new BrowserWindow(opts);
-  if (st.maximized) win.maximize();
+  maximizarAoMostrar = !!st.maximized;
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
-  win.once("ready-to-show", () => { if (!process.argv.includes("--bandeja")) win.show(); });
+  win.once("ready-to-show", () => { if (!process.argv.includes("--bandeja")) mostrarJanela(); });
 
   const remember = () => {
     if (!win || win.isDestroyed()) return;
-    config.window = { bounds: win.isMaximized() || win.isFullScreen() ? (config.window || {}).bounds : win.getBounds(), maximized: win.isMaximized() };
+    config.window = { bounds: win.isMaximized() || win.isFullScreen() ? (config.window || {}).bounds : win.getBounds(), maximized: maximizarAoMostrar || win.isMaximized() };
     saveConfig();
   };
   win.on("resize", remember); win.on("move", remember);
@@ -381,7 +388,7 @@ ipcMain.handle("clipboard:images", async () => {
 });
 ipcMain.handle("win:fullscreen", (e, on) => { if (win) win.setFullScreen(!!on); return win ? win.isFullScreen() : false; });
 ipcMain.handle("win:reload", (e) => { e.sender.reload(); return true; });
-ipcMain.handle("win:focus", () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+ipcMain.handle("win:focus", () => { if (win) { if (win.isMinimized()) win.restore(); mostrarJanela(); win.focus(); } });
 ipcMain.handle("note:export", async (e, { title, html, text, format }) => {
   const clean = String(title || "Nota").replace(/[\\/:*?"<>|]+/g, "").trim().slice(0, 80) || "Nota";
   const ext = format === "txt" ? "txt" : "html";
@@ -714,7 +721,7 @@ let tray = null, quick = null, quickHideAt = 0;
 function showMain(noteId) {
   if (!win) return;
   if (win.isMinimized()) win.restore();
-  win.setSkipTaskbar(false); win.show(); win.focus();
+  win.setSkipTaskbar(false); mostrarJanela(); win.focus();
   if (noteId) win.webContents.send("quick:open", noteId);
 }
 function hideToTray() {
