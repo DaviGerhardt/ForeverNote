@@ -389,9 +389,9 @@ ipcMain.handle("clipboard:images", async () => {
 ipcMain.handle("win:fullscreen", (e, on) => { if (win) win.setFullScreen(!!on); return win ? win.isFullScreen() : false; });
 ipcMain.handle("win:reload", (e) => { e.sender.reload(); return true; });
 ipcMain.handle("win:focus", () => { if (win) { if (win.isMinimized()) win.restore(); mostrarJanela(); win.focus(); } });
-ipcMain.handle("note:export", async (e, { title, html, text, format }) => {
+ipcMain.handle("note:export", async (e, { title, html, text, format, css }) => {
   const clean = String(title || "Nota").replace(/[\\/:*?"<>|]+/g, "").trim().slice(0, 80) || "Nota";
-  const ext = format === "txt" ? "txt" : "html";
+  const ext = format === "txt" ? "txt" : format === "pdf" ? "pdf" : "html";
   const r = await dialog.showSaveDialog(win, { title: "Exportar nota", defaultPath: path.join(app.getPath("documents"), clean + "." + ext), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
   if (r.canceled || !r.filePath) return false;
   if (ext === "txt") { fs.writeFileSync(r.filePath, String(text || "").replace(/\r?\n/g, "\r\n"), "utf8"); return true; }
@@ -403,9 +403,25 @@ ipcMain.handle("note:export", async (e, { title, html, text, format }) => {
     } catch (er) { return m; }
   });
   const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  if (ext === "pdf") {
+    await writePDF(r.filePath, `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(clean)}</title><style>${css || ""}</style></head><body class="pr" style="margin:0">${title ? `<h1>${esc(title)}</h1>` : ""}${body}</body></html>`);
+    return true;
+  }
   fs.writeFileSync(r.filePath, `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(clean)}</title><style>body{font:16px/1.6 "Segoe UI",system-ui,sans-serif;max-width:820px;margin:40px auto;padding:0 20px;color:#1a1d23}img{max-width:100%;border-radius:12px}blockquote{border-left:3px solid #ccd;margin:0;padding-left:14px;color:#555}pre{background:#f3f4f6;padding:12px;border-radius:8px;overflow:auto}a{color:#3f63e0}</style></head><body><h1>${esc(title || "")}</h1>${body}</body></html>`, "utf8");
   return true;
 });
+
+/* gera o PDF numa janela escondida, sem scripts */
+async function writePDF(dest, page) {
+  const tmp = path.join(os.tmpdir(), "forevernote-pdf-" + Date.now() + ".html");
+  const w = new BrowserWindow({ show: false, width: 820, height: 1100, webPreferences: { javascript: false, sandbox: true, contextIsolation: true } });
+  try {
+    fs.writeFileSync(tmp, page, "utf8");
+    await w.loadFile(tmp);
+    const pdf = await w.webContents.printToPDF({ pageSize: "A4", printBackground: true, margins: { top: 0.65, bottom: 0.65, left: 0.65, right: 0.65 } });
+    fs.writeFileSync(dest, pdf);
+  } finally { if (!w.isDestroyed()) w.destroy(); try { fs.unlinkSync(tmp); } catch (er) {} }
+}
 
 /* ---------------- áudio e transcrição ---------------- */
 ipcMain.handle("audio:save", (e, buf, ext) => {

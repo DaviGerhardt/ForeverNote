@@ -499,10 +499,24 @@ const reminderOpts = () => {
   const mon = (8 - now.getDay()) % 7 || 7; o.push(["Segunda-feira às 09:00", at(mon, 9)]);
   return o;
 };
-function setReminder(ids, t) {
-  ids.forEach((id) => { const n = S.notes.get(id); if (!n) return; n.reminder = t; n.reminderDone = false; n.updated = Date.now(); markNote(id); });
+/* lembretes que se repetem */
+const REPEAT = { day: "todo dia", work: "dias úteis", week: "toda semana", month: "todo mês" };
+const remText = (n) => fmtDate(n.reminder, true) + (REPEAT[n.repeat] ? " · " + REPEAT[n.repeat] : "");
+/* próxima vez depois de agora; no mês, dia 31 vira o último dia quando o mês é curto */
+function nextReminder(t, rep, day, now = Date.now()) {
+  const d = new Date(t); day = day || d.getDate();
+  if (!REPEAT[rep]) return t;
+  for (let i = 0; i < 40000 && d.getTime() <= now; i++) {
+    if (rep === "month") { d.setDate(1); d.setMonth(d.getMonth() + 1); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); }
+    else do d.setDate(d.getDate() + (rep === "week" ? 7 : 1)); while (rep === "work" && (d.getDay() === 0 || d.getDay() === 6));
+  }
+  return d.getTime();
+}
+function applyReminder(n, t, rep) { n.reminder = t; n.reminderDone = false; n.repeat = t && REPEAT[rep] ? rep : ""; n.repeatDay = n.repeat === "month" ? new Date(t).getDate() : 0; }
+function setReminder(ids, t, rep) {
+  ids.forEach((id) => { const n = S.notes.get(id); if (!n) return; applyReminder(n, t, rep); n.updated = Date.now(); markNote(id); });
   afterCtx(ids);
-  toast(t ? `Lembrete para ${fmtDate(t, true)}${ids.length > 1 ? ` em ${plural(ids.length, "nota", "notas")}` : ""}` : "Lembrete removido");
+  toast(t ? `Lembrete para ${fmtDate(t, true)}${REPEAT[rep] ? ", " + REPEAT[rep] : ""}${ids.length > 1 ? ` em ${plural(ids.length, "nota", "notas")}` : ""}` : "Lembrete removido");
 }
 function noteCtx(e, card) {
   const id = card.dataset.note, n = S.notes.get(id); if (!n) return;
@@ -621,8 +635,71 @@ async function cloudSignIn(email, pass) { return SB.auth.signInWithPassword({ em
 async function cloudSignOut() { try { if (CLOUD.sub) { SB.removeChannel(CLOUD.sub); CLOUD.sub = null; } await SB.auth.signOut(); } catch (e) {} }
 function cloudOnLogout() { CLOUD.state = "off"; cloudStopPoll(); if (CLOUD.sub) { try { SB.removeChannel(CLOUD.sub); } catch (e) {} CLOUD.sub = null; } refreshSyncUI(); }
 
+/* Edições simultâneas: BASE guarda, por nota, a última versão que este aparelho e a nuvem tinham em comum.
+   Se os dois lados mudaram desde então, a versão que seria apagada vira uma cópia ao lado da nota. */
+const BASE = { key: "", map: {}, own: new Set(), t: 0 };
+function baseLoad() {
+  BASE.key = "fn-base-" + CLOUD.user.id;
+  try { BASE.map = JSON.parse(localStorage.getItem(BASE.key)) || {}; } catch (e) { BASE.map = {}; }
+}
+function baseSet(id, u) {
+  if (!BASE.key || BASE.map[id] === u) return;
+  if (u) BASE.map[id] = u; else delete BASE.map[id];
+  clearTimeout(BASE.t); BASE.t = setTimeout(baseSave, 300);
+}
+function baseSave() { clearTimeout(BASE.t); if (BASE.key) try { localStorage.setItem(BASE.key, JSON.stringify(BASE.map)); } catch (e) {} }
+addEventListener("beforeunload", baseSave);
+addEventListener("pagehide", baseSave);
+/* o banco devolve os campos em outra ordem: compara sem depender dela */
+function stable(v) {
+  if (Array.isArray(v)) return "[" + v.map(stable).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => JSON.stringify(k) + ":" + stable(v[k])).join(",") + "}";
+  return JSON.stringify(v === undefined ? null : v);
+}
+const sameContent = (a, b) => (a.title || "") === (b.title || "") && (a.html || "") === (b.html || "") && stable(a.board || null) === stable(b.board || null) && stable(a.boards || {}) === stable(b.boards || {});
+const isEmptyNote = (n) => !(n.title || "").trim() && !(n.text || "").trim() && !/<img|mb-embed/.test(n.html || "") && !n.board;
+/* a versão da nuvem r mudou desde a última vez que os dois lados estavam iguais? */
+const remoteMoved = (r) => !!BASE.map[r.id] && (r.updated || 0) > BASE.map[r.id] && !BASE.own.has(r.id + ":" + r.updated);
+const localMoved = (n) => !!BASE.map[n.id] && (n.updated || 0) > BASE.map[n.id];
+function keepOther(v, id) {
+  if (!v || v.trashed || v.tplEdit || isEmptyNote(v)) return;
+  const now = Date.now(), copies = [...S.notes.values()].filter((n) => n.conflictOf === id);
+  if (copies.some((c) => sameContent({ ...c, title: v.title }, v))) return;
+  const when = v.updated || now, c = JSON.parse(JSON.stringify(v));
+  Object.assign(c, { title: (v.title || "Sem título") + " (outra versão, " + fmtDate(when, true) + ")", tags: [...(v.tags || [])], reminder: null, reminderDone: false, repeat: "", updated: now, conflictOf: id, conflictAt: now });
+  delete c.share;
+  /* os dois aparelhos escrevendo ao mesmo tempo: se a versão nova contém todo o texto da cópia recente, atualiza a cópia em vez de criar várias */
+  const recent = copies.find((x) => !x.trashed && x.updated === x.conflictAt && now - x.created < 6e5 && S.active !== x.id && (v.text || "").includes((x.text || "").trim()) && (v.html || "").length >= (x.html || "").length && stable(x.boards || {}) === stable(v.boards || {}) && stable(x.board || null) === stable(v.board || null));
+  c.id = recent ? recent.id : uid("nt_"); c.created = recent ? recent.created : now;
+  S.notes.set(c.id, c); markNote(c.id); afterRemote();
+  if (!recent) toast("Esta nota foi editada em dois aparelhos. Guardei as duas versões.", { label: "Ver a outra", run: () => openNote(c.id) });
+}
+/* antes de enviar: se a nuvem mudou no meio-tempo, guarda a versão que se perderia. Devolve o que ainda deve ser enviado. */
+async function checkBeforePush(notes) {
+  const known = notes.filter((n) => BASE.map[n.id]), moved = new Map();
+  for (let i = 0; i < known.length; i += 80) {
+    const { data, error } = await SB.from("notes").select("id,updated").in("id", known.slice(i, i + 80).map((n) => n.id));
+    if (error) throw error;
+    const ids = (data || []).filter(remoteMoved).map((r) => r.id); if (!ids.length) continue;
+    const full = await SB.from("notes").select("id,data,updated,deleted").in("id", ids);
+    if (full.error) throw full.error;
+    (full.data || []).forEach((r) => { if (!r.deleted) moved.set(r.id, r); });
+  }
+  return notes.filter((n) => {
+    if (S.notes.get(n.id) !== n) return false;
+    const r = moved.get(n.id); if (!r) return true;
+    const same = sameContent(r.data, n), open = ED && ED.id === n.id && editorBusy();
+    if ((r.updated || 0) > (n.updated || 0) && !open) { applyRemoteNote(r); afterRemote(); return false; }
+    if (!same) keepOther(r.data, n.id);
+    if ((r.updated || 0) >= (n.updated || 0)) n.updated = r.updated + 1;
+    baseSet(n.id, r.updated);
+    return true;
+  });
+}
+
 async function cloudOnLogin() {
   if (!SB || !CLOUD.user) return;
+  baseLoad();
   CLOUD.state = "syncing"; refreshSyncUI();
   try {
     const [notesRes, nbRes] = await Promise.all([
@@ -638,7 +715,15 @@ async function cloudOnLogin() {
       const loc = S.notes.get(r.id);
       if (!loc || (r.updated || 0) > (loc.updated || 0)) {
         if (r.deleted) S.notes.delete(r.id);
-        else { const n = { ...r.data, id: r.id }; n.tags = n.tags || []; S.notes.set(r.id, n); }
+        else {
+          if (loc && localMoved(loc) && remoteMoved(r) && !sameContent(loc, r.data)) keepOther(loc, r.id);
+          const n = { ...r.data, id: r.id }; n.tags = n.tags || []; S.notes.set(r.id, n);
+        }
+        baseSet(r.id, r.deleted ? 0 : r.updated);
+      } else if (!r.deleted && r.updated === loc.updated) {
+        baseSet(r.id, r.updated);
+        /* o lembrete repetido já tocou em outro aparelho */
+        if (loc.repeat && r.data.repeat === loc.repeat && (r.data.reminder || 0) > (loc.reminder || 0)) loc.reminder = r.data.reminder;
       }
     });
     const localNbUpd = S.nbUpdated || 0;
@@ -669,7 +754,7 @@ async function cloudPullChanges() {
       SB.from("notebooks").select("list,updated").gt("updated", (S.nbUpdated || 0)).maybeSingle()
     ]);
     if (nr.error) return;
-    let changed = false, maxU = CLOUD.lastPull || 0;
+    let changed = applyHeld(), maxU = CLOUD.lastPull || 0;
     (nr.data || []).forEach((r) => {
       if ((r.updated || 0) > maxU) maxU = r.updated;
       if (applyRemoteNote(r)) changed = true;
@@ -684,9 +769,13 @@ function cloudStartPoll() { cloudStopPoll(); pollTimer = setInterval(() => { if 
 function cloudStopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
 async function cloudPushNotes(notes) {
   if (!SB || !CLOUD.user || !notes.length) return;
-  const rows = notes.map((n) => ({ id: n.id, user_id: CLOUD.user.id, data: n, updated: n.updated || Date.now(), deleted: false }));
+  notes = await checkBeforePush(notes); if (!notes.length) return;
+  const rows = notes.map((n) => ({ id: n.id, user_id: CLOUD.user.id, data: JSON.parse(JSON.stringify(n)), updated: n.updated || Date.now(), deleted: false }));
+  if (BASE.own.size > 2000) BASE.own.clear();
+  rows.forEach((r) => BASE.own.add(r.id + ":" + r.updated));
   const { error } = await SB.from("notes").upsert(rows, { onConflict: "user_id,id" });
   if (error) throw error;
+  rows.forEach((r) => baseSet(r.id, r.updated));
 }
 async function cloudDeleteNotes(ids) {
   if (!SB || !CLOUD.user || !ids.length) return;
@@ -754,11 +843,20 @@ async function cloudSubscribe() {
     .subscribe();
 }
 /* aplica uma nota vinda da nuvem; devolve true se mudou algo. Nunca atropela a nota que você está digitando. */
-let pendingOpenChanged = false;
+let pendingOpenChanged = false, lastTyped = 0;
+["input", "keydown", "compositionstart", "paste"].forEach((ev) => document.addEventListener(ev, () => { lastTyped = Date.now(); }, true));
+/* mudanças que chegaram enquanto você digitava: entram assim que você parar */
+const HELD = new Map();
+function applyHeld() {
+  let changed = false;
+  [...HELD.values()].forEach((r) => { HELD.delete(r.id); if (applyRemoteNote(r)) changed = true; });
+  return changed;
+}
 function editorBusy() {
   try {
     if (!ED) return false;
     if (dirty.has(ED.id)) return true;
+    if (Date.now() - lastTyped > 5000) return false;
     const a = document.activeElement;
     return !!(a && ((ED.doc && ED.doc.contains(a)) || a === $("#title")));
   } catch (e) { return false; }
@@ -768,11 +866,15 @@ function applyRemoteNote(r) {
   if (r.id === SYS_ID) return applySysRow(r);
   const boardOpen = typeof mbActive === "function" && mbActive() && BRD.id === r.id;
   const isOpen = (ED && ED.id === r.id) || boardOpen;
-  if (ED && ED.id === r.id && editorBusy()) return false;
-  if (boardOpen && boardBusy(r.id)) return false;
-  const loc = S.notes.get(r.id);
-  if (r.deleted) { if (loc) { S.notes.delete(r.id); if (isOpen) pendingOpenChanged = true; return true; } return false; }
-  if (!loc || (r.updated || 0) > (loc.updated || 0)) { const n = { ...r.data, id: r.id }; n.tags = n.tags || []; S.notes.set(r.id, n); if (isOpen) pendingOpenChanged = true; if (boardOpen) BRD.remote = true; return true; }
+  const loc = S.notes.get(r.id), hold = () => { const h = HELD.get(r.id); if (!r.deleted && r.data && !BASE.own.has(r.id + ":" + r.updated) && (!h || h.updated < r.updated)) HELD.set(r.id, r); return false; };
+  if (ED && ED.id === r.id && editorBusy()) return hold();
+  if (boardOpen && boardBusy(r.id)) return hold();
+  if (r.deleted) { baseSet(r.id, 0); if (loc) { S.notes.delete(r.id); if (isOpen) pendingOpenChanged = true; return true; } return false; }
+  if (loc && r.updated === loc.updated) baseSet(r.id, r.updated);
+  if (!loc || (r.updated || 0) > (loc.updated || 0)) {
+    if (loc && localMoved(loc) && remoteMoved(r) && !sameContent(loc, r.data)) keepOther(loc, r.id);
+    baseSet(r.id, r.updated);
+    const n = { ...r.data, id: r.id }; n.tags = n.tags || []; S.notes.set(r.id, n); if (isOpen) pendingOpenChanged = true; if (boardOpen) BRD.remote = true; return true; }
   return false;
 }
 let afterRemoteT = 0;
@@ -784,7 +886,11 @@ function afterRemote() {
     if (BRD && BRD.remote) { BRD.remote = false; mbRemoteStep(); }
     if (BRD && BRD.bid && oc) { if (!mbBoard()) { closeBoardSheet(); toast("Este moodboard foi removido em outro aparelho"); } else { syncBoard({ quiet: true }); updUndoBtns(); showCtx(); } }
     if (ED && !S.notes.has(ED.id)) { const i = S.tabs.indexOf(ED.id); if (i >= 0) S.tabs.splice(i, 1); S.active = S.tabs.find((t) => S.notes.has(t)) || null; renderTabs(); renderPane(); }
-    else if (oc && ED) { renderPane({ keepScroll: $("#edScroll") ? $("#edScroll").scrollTop : 0 }); }
+    else if (oc && ED) {
+      const typing = ED.doc && ED.doc.contains(document.activeElement);
+      renderPane({ keepScroll: $("#edScroll") ? $("#edScroll").scrollTop : 0 });
+      if (typing && ED && ED.doc) try { ED.doc.focus({ preventScroll: true }); } catch (e) {}
+    }
     else if (oc && BRD && S.active === BRD.id) { const st = $("#mbStage"), sl = st ? [st.scrollLeft, st.scrollTop] : null; if (S.notes.has(BRD.id)) renderPane(); else { const i = S.tabs.indexOf(BRD.id); if (i >= 0) S.tabs.splice(i, 1); S.active = S.tabs.find((t) => S.notes.has(t)) || null; renderTabs(); renderPane(); } const st2 = $("#mbStage"); if (st2 && sl) { st2.scrollLeft = sl[0]; st2.scrollTop = sl[1]; } }
     renderSidebar(); renderList(false, true);
     if (WEB) retryMissingImgs();
@@ -1136,7 +1242,7 @@ function renderList(animate, noAnim) {
       s.type !== "nb" ? `<span class="nb">${esc(nbName(n.nb))}</span>` : "",
       n.stage && stageOf(n.stage) && s.type !== "stage" ? stagePill(stageOf(n.stage)) : "",
       n.prio ? `<span class="prio-f p${n.prio}">${ic("flag")}${PRIO[n.prio]}</span>` : "",
-      n.reminder && s.type !== "rem" ? `<span class="rem${due ? " due" : ""}">${ic("bell")}${fmtDate(n.reminder, true)}</span>` : "",
+      n.reminder && s.type !== "rem" ? `<span class="rem${due ? " due" : ""}">${ic("bell")}${remText(n)}</span>` : "",
       ...(n.tags || []).slice(0, 3).map((t) => `<span class="mini-tag">${hl(t)}</span>`)
     ].join("");
     return `<button class="card${n.id === S.active ? " on" : ""}${S.picked.has(n.id) ? " picked" : ""}" data-note="${n.id}" draggable="true" style="--i:${Math.min(i, 14)}"><span class="pick" data-pick="${n.id}" aria-hidden="true">${ic("check")}</span>
@@ -1525,7 +1631,7 @@ function renderFoot() {
   const f = $("#edFoot"); const n = ED && S.notes.get(ED.id); if (!f || !n) return;
   const due = n.reminder && !n.reminderDone && n.reminder < Date.now();
   f.innerHTML = `
-    ${n.tplEdit ? "" : `<button class="foot-btn${n.reminder ? " set" : ""}${due ? " due" : ""}" data-act="reminder" title="Lembrete">${ic("bell")}${n.reminder ? fmtDate(n.reminder, true) : "Lembrete"}</button>`}
+    ${n.tplEdit ? "" : `<button class="foot-btn${n.reminder ? " set" : ""}${due ? " due" : ""}" data-act="reminder" title="Lembrete">${ic("bell")}${n.reminder ? remText(n) : "Lembrete"}</button>`}
     <button class="foot-btn${n.prio ? " set p" + n.prio : ""}" data-act="prio" title="Prioridade">${ic("flag")}${n.prio ? PRIO[n.prio] : "Prioridade"}</button>
     ${stageBtnHTML(n)}
     <div class="tags-edit"><span id="tagChips" style="display:contents">${tagChipsHTML(n)}</span>
@@ -2503,8 +2609,8 @@ async function purgeNote(id) {
 function duplicateNote(id) {
   const n = S.notes.get(id); if (!n) return;
   const now = Date.now();
-  const c = { ...n, id: uid("nt_"), title: (n.title || "Sem título") + " (cópia)", tags: [...(n.tags || [])], created: now, updated: now, reminder: null, reminderDone: false };
-  delete c.share;
+  const c = { ...n, id: uid("nt_"), title: (n.title || "Sem título") + " (cópia)", tags: [...(n.tags || [])], created: now, updated: now, reminder: null, reminderDone: false, repeat: "" };
+  delete c.share; delete c.conflictOf; delete c.conflictAt;
   if (n.kind === "moodboard" && n.board) c.board = cloneBoardFresh(n.board);
   if (n.boards) c.boards = JSON.parse(JSON.stringify(n.boards));
   S.notes.set(c.id, c); markNote(c.id); renderList(); renderSidebar(); openNote(c.id); toast("Nota duplicada");
@@ -2589,6 +2695,7 @@ function noteMenu(btn) {
     { icon: "template", label: "Salvar como modelo…", run: () => saveAsTemplate(n.id) },
     { icon: "search", label: "Localizar na nota", k: "Ctrl+F", run: openFind },
     "-",
+    { icon: "export", label: WEB ? "Salvar em PDF / imprimir" : "Exportar em PDF", run: () => exportNote("pdf") },
     { icon: "export", label: "Exportar como página (.html)", run: () => exportNote("html") },
     { icon: "export", label: "Exportar como texto (.txt)", run: () => exportNote("txt") },
     "-",
@@ -2598,8 +2705,52 @@ function noteMenu(btn) {
     { icon: "trash", label: "Mover para a lixeira", danger: true, run: () => trashNote(n.id) }
   ], { right: true });
 }
+/* folha do PDF: sempre clara, com imagens, listas de tarefas e moodboards */
+const PDF_CSS = `.pr{font:15px/1.6 "Segoe UI",system-ui,sans-serif;color:#1a1d23;background:#fff;overflow-wrap:anywhere}.pr *{box-sizing:border-box}
+.pr>h1:first-child{font-size:26px;line-height:1.25;margin:0 0 18px}.pr h1,.pr h2,.pr h3{break-after:avoid}.pr img{max-width:100%;height:auto;border-radius:8px;break-inside:avoid}
+.pr img.pr-board{display:block;margin:14px auto;max-height:240mm;width:auto}.pr blockquote{border-left:3px solid #ccd;margin:0 0 1em;padding-left:14px;color:#555}
+.pr pre{background:#f3f4f6;padding:12px;border-radius:8px;white-space:pre-wrap}.pr a{color:#3f63e0}.pr hr{border:0;border-top:1px solid #d9dce3;margin:20px 0}
+.pr table{border-collapse:collapse;width:100%}.pr td,.pr th{border:1px solid #cfd3dc;padding:6px 9px;vertical-align:top}.pr tr{break-inside:avoid}
+.pr ul.check{list-style:none;padding-left:2px}.pr ul.check li{position:relative;padding-left:26px}.pr ul.check li::before{content:"";position:absolute;left:0;top:4px;width:14px;height:14px;border:1.5px solid #8d939e;border-radius:4px}
+.pr ul.check li[data-done]::before{background:#4067e3;border-color:#4067e3}.pr ul.check li[data-done]{color:#7a808c;text-decoration:line-through}`;
+async function pdfHTML(n) {
+  const d = inertDiv(n.html || "");
+  d.querySelectorAll(".audio-block,script,style,iframe").forEach((e) => e.remove());
+  for (const e of [...d.querySelectorAll(".mb-embed")]) {
+    const b = n.boards && n.boards[e.getAttribute("data-board")]; let src = "";
+    if (b) try { src = (await mbRenderCanvas(b, 1400)).toDataURL("image/jpeg", 0.9); } catch (er) {}
+    if (!src) { e.remove(); continue; }
+    const im = INERT.createElement("img"); im.className = "pr-board"; im.setAttribute("src", src); e.replaceWith(im);
+  }
+  if (WEB) for (const im of [...d.querySelectorAll("img")]) {
+    const nm = im.getAttribute("data-anexo") || anexoName(im.getAttribute("src")); if (!nm) continue;
+    const u = await resolveImg(nm); if (u) im.setAttribute("src", u); else im.remove();
+  }
+  return d.innerHTML;
+}
+/* celular e navegador: abre a impressão do aparelho, onde dá para salvar em PDF */
+async function printNote(n) {
+  $("#printRoot")?.remove(); $("#printCss")?.remove();
+  const st = document.createElement("style"), r = document.createElement("div");
+  st.id = "printCss"; st.textContent = PDF_CSS + "#printRoot{display:none}@media print{@page{margin:16mm}html,body{height:auto!important;overflow:visible!important;background:#fff!important;position:static!important}body>*:not(#printRoot){display:none!important}#printRoot{display:block!important}}";
+  r.id = "printRoot"; r.className = "pr"; r.innerHTML = (n.title ? `<h1>${esc(n.title)}</h1>` : "") + await pdfHTML(n);
+  document.head.appendChild(st); document.body.appendChild(r);
+  await Promise.all([...r.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
+  const old = document.title; document.title = titleOf(n);
+  /* no celular a tela de impressão pode continuar aberta depois do print(): só limpa quando ela fecha */
+  addEventListener("afterprint", () => { document.title = old; r.remove(); st.remove(); }, { once: true });
+  window.print();
+}
 async function exportNote(format) {
   const n = S.notes.get(S.active); if (!n) return;
+  if (format === "pdf") {
+    try {
+      if (WEB) return await printNote(n);
+      toast("Gerando o PDF…");
+      if (await api.exportNote({ title: n.title, html: await pdfHTML(n), css: PDF_CSS, format })) toast("PDF salvo");
+    } catch (e) { console.error(e); toast("Não consegui gerar o PDF."); }
+    return;
+  }
   if (!window.api) { toast("Exportar funciona no app instalado."); return; }
   const ok = await api.exportNote({ title: n.title, html: n.html, text: (n.title ? n.title + "\n\n" : "") + (n.text || ""), format });
   if (ok) toast("Nota exportada");
@@ -2616,12 +2767,14 @@ function reminderPop(btn, ids) {
   const p = popover(btn, `<div class="pop-h">Lembrete${notes.length > 1 ? ` · ${plural(notes.length, "nota", "notas")}` : ""}</div>
     ${opts.map((o, i) => `<button class="mi" data-rq="${i}">${ic("clock")}${o[0]}</button>`).join("")}
     <hr><form class="pop-form" id="remF" style="padding:6px 6px 4px;min-width:260px"><label>Data e hora<input class="field" type="datetime-local" id="remAt" value="${local(n.reminder || at(1, 9))}"></label>
+    <label>Repetir<select class="field" id="remRep"><option value="">Não repetir</option>${[["day", "Todo dia"], ["work", "Dias úteis (segunda a sexta)"], ["week", "Toda semana"], ["month", "Todo mês"]].map(([k, l]) => `<option value="${k}"${n.repeat === k ? " selected" : ""}>${l}</option>`).join("")}</select></label>
     <div class="row">${has ? `<button type="button" class="btn ghost danger" id="remDel">Remover</button><span style="flex:1"></span>` : ""}<button class="btn primary">Definir</button></div></form>`);
   const set = (t) => {
+    const rep = $("#remRep").value;
     closePop();
-    if (ctx) return setReminder(notes.map((x) => x.id), t);
-    n.reminder = t; n.reminderDone = false; n.updated = Date.now(); markNote(n.id); renderFoot(); renderList(); renderSidebar();
-    if (t) toast("Lembrete para " + fmtDate(t, true));
+    if (ctx) return setReminder(notes.map((x) => x.id), t, rep);
+    applyReminder(n, t, rep); n.updated = Date.now(); markNote(n.id); renderFoot(); renderList(); renderSidebar();
+    if (t) toast("Lembrete para " + remText(n).replace(" · ", ", "));
   };
   p.onclick = (e) => { const b = e.target.closest("[data-rq]"); if (b) set(opts[+b.dataset.rq][1]); };
   $("#remF").onsubmit = (e) => { e.preventDefault(); const v = $("#remAt").value; if (v) set(new Date(v).getTime()); };
@@ -2635,7 +2788,8 @@ function checkReminders() {
   const now = Date.now();
   S.notes.forEach((n) => {
     if (!n.reminder || n.reminderDone || n.trashed || n.reminder > now) return;
-    n.reminderDone = true; markNote(n.id);
+    if (REPEAT[n.repeat]) n.reminder = nextReminder(n.reminder, n.repeat, n.repeatDay, now); else n.reminderDone = true;
+    markNote(n.id);
     try {
       const notif = new Notification("Lembrete: " + titleOf(n), { body: (n.text || "").slice(0, 120) || "Abra a nota para ver.", silent: false });
       notif.onclick = () => { api.focus(); openNote(n.id); };

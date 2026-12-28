@@ -1,4 +1,4 @@
 {
-  "version": "2.9.6",
-  "notes": "Instalador novo: modo escuro, com o caderno animado. Se você já tem o ForeverNote, ele mostra a sua versão e deixa atualizar ou desinstalar ali mesmo (suas notas nunca são apagadas). E o app não pisca mais uma janela vazia ao abrir maximizado."
+  "version": "2.10.0",
+  "notes": "Editou a mesma nota no PC e no celular? Agora o app guarda as duas versões. Também dá para exportar a nota em PDF e criar lembretes que se repetem (todo dia, dias úteis, toda semana ou todo mês)."
 }
