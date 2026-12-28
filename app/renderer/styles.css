@@ -435,6 +435,7 @@ html.no-anim *,html.no-anim *::before,html.no-anim *::after{animation-duration:.
 .ed-top .star.on svg{animation:starSpin .6s var(--spring)}
 @keyframes starSpin{0%{transform:scale(.5) rotate(-70deg)}70%{transform:scale(1.25) rotate(10deg)}100%{transform:none}}
 .sec-body,.stack-b{animation:slideDown .35s var(--ease)}
+.sec-body.still,.stack-b.still,.nv.on.still:not(.emptied) svg.i{animation:none}
 @keyframes slideDown{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
 .foot-btn,.opt,.chip button,.seg button{transition:all .25s var(--ease)}
 .opt:active,.foot-btn:active,.btn:active{transform:scale(.95)}

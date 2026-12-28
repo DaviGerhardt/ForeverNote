@@ -1,4 +1,4 @@
 {
-  "version": "2.10.0",
-  "notes": "Editou a mesma nota no PC e no celular? Agora o app guarda as duas versões. Também dá para exportar a nota em PDF e criar lembretes que se repetem (todo dia, dias úteis, toda semana ou todo mês)."
+  "version": "2.10.1",
+  "notes": "A barra da esquerda (cadernos e etiquetas) não pisca mais enquanto você digita."
 }

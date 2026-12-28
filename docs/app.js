@@ -1140,6 +1140,7 @@ const firstImg = (n) => { if (n.kind === "moodboard") return boardThumb(n); cons
 /* =========================================================
    Barra lateral
    ========================================================= */
+const sideLast = { h: "", dom: "" };
 function renderSidebar() {
   const L = live(), s = S.sel;
   const cnt = {}; L.forEach((n) => (cnt[n.nb] = (cnt[n.nb] || 0) + 1));
@@ -1189,7 +1190,16 @@ function renderSidebar() {
 
   h += `<div class="sec"><span class="tg" style="cursor:default">Outros</span></div>
     <button class="nv${on("trash")}" data-sel="trash" data-drop="trash">${ic("trash")}<span class="lbl">Lixeira</span><span class="cnt">${trashN || ""}</span></button>`;
-  $("#sideNav").innerHTML = h;
+  /* enquanto você digita isto roda a cada pausa: se nada mudou, não mexe na tela; se mudou, só anima o que abriu agora */
+  const nav = $("#sideNav");
+  if (h === sideLast.h && nav.innerHTML === sideLast.dom) return;
+  const open = () => [...nav.querySelectorAll(".sec-body:not([hidden]),.stack-b:not([hidden])")].map((b) => { const p = b.previousElementSibling, t = p.querySelector("[data-sec]"); return [t ? t.dataset.sec : "st-" + p.dataset.stack, b]; });
+  const selKey = () => { const r = nav.querySelector(".nv.on"); return r ? r.dataset.sel + "|" + (r.dataset.id || "") : ""; };
+  const was = new Set(open().map((x) => x[0])), sel = selKey();
+  nav.innerHTML = h;
+  open().forEach(([k, b]) => { if (was.has(k)) b.classList.add("still"); });
+  if (sel && sel === selKey()) nav.querySelector(".nv.on").classList.add("still");
+  sideLast.h = h; sideLast.dom = nav.innerHTML;
 }
 
 /* =========================================================
