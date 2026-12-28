@@ -1205,7 +1205,7 @@ function renderSidebar() {
 /* =========================================================
    Lista de notas
    ========================================================= */
-let lastScopeKey = "";
+let lastScopeKey = "", lastEmpty = "";
 function scopeTitle() {
   const s = S.sel;
   if (S.q) return "Resultados";
@@ -1238,7 +1238,9 @@ function renderList(animate, noAnim) {
     else if (s.type === "stage") e = ["video", `Nenhuma nota em ${stageOf(s.id)?.label || "etapa"}`, "Mude a etapa no rodapé de uma nota ou arraste uma nota até aqui."];
     else if (s.type === "rem") e = ["bell", "Nenhum lembrete", "Use o sino no rodapé de uma nota para criar um lembrete."];
     else e = ["note-add", "Nenhuma nota aqui", `<button class="btn primary" data-act="new">${ic("plus")}Nova nota</button>`];
-    box.innerHTML = `<div class="empty"><div class="em-ic">${ic(e[0])}</div><b>${e[1]}</b><span>${e[2]}</span></div>`;
+    /* digitar numa nota chama isto a cada pausa: não recria (nem anima de novo) o mesmo aviso */
+    const he = `<div class="empty"><div class="em-ic">${ic(e[0])}</div><b>${e[1]}</b><span>${e[2]}</span></div>`;
+    if (he !== lastEmpty || box.children.length !== 1 || !box.firstElementChild.classList.contains("empty")) { box.innerHTML = he; lastEmpty = he; }
     return;
   }
   let h = "";
@@ -2343,15 +2345,23 @@ if (api.onQuick) {
 /* ---------- atualização automática ---------- */
 const appVer = () => { try { return (api.appVersion && api.appVersion()) || "2.2"; } catch (e) { return "2.2"; } };
 const fmtMB = (b) => (b ? (b / 1048576).toFixed(0) + " MB" : "");
-let updInfo = null, updating = false;
+let updInfo = null, updating = false, updLater = null;
 function escNotes(s) {
   return esc(String(s || "").trim()).split(/\r?\n/).filter((l) => l.trim()).slice(0, 8)
     .map((l) => `<div class="upd-li">${l.replace(/^[-*•]\s*/, "")}</div>`).join("") || "";
 }
-if (api.onUpdateAvailable) api.onUpdateAvailable((info) => { if (info && info.version) { updInfo = info; showUpdateBanner(info); } });
-if (api.onUpdateProgress) api.onUpdateProgress(({ got, total }) => {
-  const bar = $("#updBar"); if (bar) bar.style.width = (total ? Math.round(got / total * 100) : 0) + "%";
-  const pct = $("#updPct"); if (pct && total) pct.textContent = Math.round(got / total * 100) + "%";
+if (api.onUpdateAvailable) api.onUpdateAvailable((info) => {
+  if (!info || !info.version || updating) return;
+  /* o app procura de tempos em tempos: não repete o aviso já aberto nem o que você dispensou hoje */
+  if ($("#updateBanner") && updInfo && updInfo.version === info.version) return;
+  if (updLater && updLater.v === info.version && Date.now() - updLater.t < 864e5) return;
+  updInfo = info; showUpdateBanner(info);
+});
+if (api.onUpdateProgress) api.onUpdateProgress(({ step, got, total }) => {
+  const bar = $("#updBar"), txt = $("#updStep"); if (!bar || !txt) return;
+  const mb = (n) => (n / 1048576).toFixed(1).replace(".", ",") + " MB";
+  if (step === "baixar") { txt.textContent = total ? `Baixando… ${mb(got)} de ${mb(total)}` : `Baixando… ${mb(got)}`; bar.classList.toggle("ind", !total); if (total) bar.style.width = Math.round(got / total * 85) + "%"; }
+  else { bar.classList.remove("ind"); bar.style.width = step === "instalar" ? "93%" : "100%"; txt.textContent = step === "instalar" ? "Instalando…" : "Reabrindo o ForeverNote…"; }
 });
 function showUpdateBanner(info) {
   $("#updateBanner")?.remove();
@@ -2365,7 +2375,7 @@ function showUpdateBanner(info) {
   document.body.appendChild(b);
   b.addEventListener("click", (e) => {
     const a = e.target.closest("[data-ua]"); if (!a) return;
-    if (a.dataset.ua === "later") { b.classList.add("out"); setTimeout(() => b.remove(), 250); }
+    if (a.dataset.ua === "later") { updLater = { v: info.version, t: Date.now() }; b.classList.add("out"); setTimeout(() => b.remove(), 250); }
     else if (a.dataset.ua === "notes") updateNotesModal(info);
     else if (a.dataset.ua === "go") runUpdate(info);
   });
@@ -2381,14 +2391,15 @@ function updateNotesModal(info) {
 async function runUpdate(info) {
   if (updating) return; updating = true;
   if (!api.installUpdate) { toast("Atualização automática indisponível nesta versão."); updating = false; return; }
-  const b = $("#updateBanner");
-  if (b) b.innerHTML = `<div class="ub-ic spin-ic">${ic("restore")}</div>
-    <div class="ub-txt"><b>Baixando a versão ${esc(info.version)}… <span id="updPct">0%</span></b><span>O app vai fechar e reabrir sozinho quando terminar.</span>
-    <div class="ub-progress"><i id="updBar"></i></div></div>`;
-  const r = await api.installUpdate(info);
+  $("#updateBanner")?.remove();
+  const o = document.createElement("div"); o.className = "scrim upd-scrim"; o.close = () => {};
+  o.innerHTML = `<div class="upd-card" role="alertdialog" aria-label="Atualizando"><img src="${ICON}" alt=""><b>Atualizando para a versão ${esc(info.version)}</b>
+    <span id="updStep" role="status">Preparando…</span><div class="ub-progress"><i id="updBar" class="ind"></i></div><small>O app reabre sozinho. Suas notas estão salvas.</small></div>`;
+  document.body.appendChild(o); document.activeElement?.blur?.();
+  let r; try { await flushSave(); r = await api.installUpdate(info); } catch (e) { r = { error: e.message }; }
   if (r && r.error) {
     updating = false;
-    if (b) b.classList.add("out"), setTimeout(() => b.remove(), 250);
+    o.classList.add("closing"); setTimeout(() => o.remove(), 160);
     toast("Não consegui atualizar agora: " + r.error + ". Tente de novo mais tarde.");
   }
   /* se deu ok, o app fecha sozinho pra instalar */

@@ -1,3 +1,7 @@
 *.bat -text
 release/LEIA-ME.txt -text
 release/*.ps1 -text
+# o atualizador baixa o zip do repositorio: so a pasta app vai nele
+/release export-ignore
+/docs export-ignore
+/.github export-ignore

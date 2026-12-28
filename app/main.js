@@ -148,8 +148,14 @@ function boundsVisible(b) {
 /* maximize() também mostra a janela: só pode ser chamado com a página pronta, senão ela pisca vazia ao abrir */
 let maximizarAoMostrar = false;
 function mostrarJanela() {
-  if (maximizarAoMostrar) { maximizarAoMostrar = false; win.maximize(); }
-  win.show();
+  if (!maximizarAoMostrar) { win.show(); return; }
+  maximizarAoMostrar = false;
+  /* ao maximizar, a página ainda está desenhada no tamanho menor e o resto aparece preto: fica invisível até redesenhar */
+  win.setOpacity(0); win.maximize(); win.show();
+  let ok = false; const revelar = () => { if (!ok && win && !win.isDestroyed()) { ok = true; win.setOpacity(1); } };
+  const w = win.getContentSize()[0] - 40;
+  win.webContents.executeJavaScript(`new Promise((r) => { const f = () => requestAnimationFrame(() => (innerWidth * (window.visualViewport ? visualViewport.scale : 1) >= ${w} ? requestAnimationFrame(() => setTimeout(r, 30)) : f())); f(); })`).then(revelar, revelar);
+  setTimeout(revelar, 700);
 }
 
 function createWindow() {
@@ -509,61 +515,103 @@ async function checkUpdate() {
 }
 ipcMain.on("app:version", (e) => { e.returnValue = app.getVersion(); });
 ipcMain.handle("update:check", async () => { try { return await checkUpdate(); } catch (e) { return { error: e.message }; } });
-ipcMain.handle("update:install", async (e, info) => {
-  if (process.platform !== "win32") return { error: "A atualização automática funciona no Windows." };
-  const wc = e.sender;
-  const dir = path.join(os.tmpdir(), "ForeverNote-update");
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
-  fs.mkdirSync(dir, { recursive: true });
-  const zip = path.join(dir, "code.zip"), ext = path.join(dir, "extracted");
+/* procura ao abrir, a cada 30 minutos, ao voltar para a janela e quando o PC acorda (o app fica dias aberto na bandeja) */
+function vigiarAtualizacoes() {
+  let ultima = 0;
+  const ver = (min) => {
+    if (atualizando || Date.now() - ultima < min * 60000) return;
+    const antes = ultima; ultima = Date.now();
+    checkUpdate().then((info) => { if (info && win && !win.isDestroyed()) win.webContents.send("update:available", info); })
+      .catch(() => { ultima = Math.max(antes, Date.now() - 25 * 60000); });   // sem internet: tenta de novo em 5 minutos
+  };
+  setTimeout(() => ver(0), 8000);
+  setInterval(() => ver(30), 60000);
+  app.on("browser-window-focus", () => { if (ultima) ver(10); });
+  require("electron").powerMonitor.on("resume", () => setTimeout(() => ver(10), 10000));
+}
+/* lê um .zip na memória: { "caminho/arquivo": Buffer } */
+function lerZip(b) {
+  const zlib = require("zlib"), out = {};
+  let e = b.length - 22; while (e >= 0 && b.readUInt32LE(e) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("download incompleto");
+  let p = b.readUInt32LE(e + 16);
+  for (let n = b.readUInt16LE(e + 10); n > 0; n--) {
+    if (b.readUInt32LE(p) !== 0x02014b50) throw new Error("download corrompido");
+    const method = b.readUInt16LE(p + 10), crc = b.readUInt32LE(p + 16), csize = b.readUInt32LE(p + 20), size = b.readUInt32LE(p + 24), nl = b.readUInt16LE(p + 28), at = b.readUInt32LE(p + 42);
+    const name = b.toString("utf8", p + 46, p + 46 + nl);
+    p += 46 + nl + b.readUInt16LE(p + 30) + b.readUInt16LE(p + 32);
+    if (name.endsWith("/")) continue;
+    const s = at + 30 + b.readUInt16LE(at + 26) + b.readUInt16LE(at + 28), raw = b.subarray(s, s + csize);
+    const data = method === 8 ? zlib.inflateRawSync(raw) : raw;
+    if (data.length !== size || (zlib.crc32 && zlib.crc32(data) !== crc)) throw new Error("download corrompido");
+    out[name] = data;
+  }
+  return out;
+}
+function baixar(url, onProgress) {
+  return new Promise((resolve, reject) => {
+    const req = net.request({ url, redirect: "follow" }), parts = [];
+    let got = 0, tm;
+    const fail = (er) => { clearTimeout(tm); try { req.abort(); } catch (_) {} reject(er); };
+    const vivo = () => { clearTimeout(tm); tm = setTimeout(() => fail(new Error("a internet parou de responder")), 30000); };
+    vivo();
+    req.setHeader("User-Agent", "ForeverNote-Updater");
+    req.on("response", (res) => {
+      if (res.statusCode !== 200) return fail(new Error("HTTP " + res.statusCode));
+      const total = parseInt(res.headers["content-length"], 10) || 0;
+      res.on("data", (c) => { vivo(); parts.push(c); got += c.length; onProgress(got, total); });
+      res.on("end", () => { clearTimeout(tm); resolve(Buffer.concat(parts)); });
+      res.on("error", fail);
+    });
+    req.on("error", fail);
+    req.end();
+  });
+}
+/* o antivírus às vezes segura um arquivo por um instante */
+async function insistir(fn) {
+  for (let i = 0; ; i++) { try { return fn(); } catch (er) { if (i >= 9 || !["EBUSY", "EPERM", "EACCES"].includes(er.code)) throw er; await new Promise((r) => setTimeout(r, 100)); } }
+}
+/* deixa a pasta do app igual aos arquivos novos; se algo falhar no meio, volta tudo como estava */
+async function trocarArquivos(files, dest) {
+  const list = (d, base = "") => fs.readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? list(path.join(d, x.name), base + x.name + "/") : [base + x.name]));
+  const same = (rel) => { try { return fs.readFileSync(path.join(dest, rel)).equals(files[rel]); } catch (er) { return false; } };
+  const velhos = new Set(list(dest));
+  const mudar = Object.keys(files).filter((r) => !same(r)).sort((a, b) => (a === "package.json") - (b === "package.json"));
+  const tirar = [...velhos].filter((r) => !(r in files));
+  const antes = new Map(); [...mudar, ...tirar].forEach((r) => antes.set(r, velhos.has(r) ? fs.readFileSync(path.join(dest, r)) : null));
+  const feitos = [];
   try {
-    /* baixa só o código do app (poucos MB), direto do repositório */
-    await new Promise((resolve, reject) => {
-      const req = net.request({ url: CODE_ZIP_URL, redirect: "follow" });
-      req.setHeader("User-Agent", "ForeverNote-Updater");
-      req.on("response", (res) => {
-        if (res.statusCode !== 200) { reject(new Error("HTTP " + res.statusCode)); return; }
-        const total = parseInt(res.headers["content-length"], 10) || 0;
-        let got = 0, last = 0;
-        const out = fs.createWriteStream(zip);
-        res.on("data", (c) => { out.write(c); got += c.length; const now = Date.now(); if (now - last > 120 && !wc.isDestroyed()) { last = now; wc.send("update:progress", { got, total }); } });
-        res.on("end", () => out.end(() => { if (!wc.isDestroyed()) wc.send("update:progress", { got: 1, total: 1 }); resolve(); }));
-        res.on("error", reject);
-      });
-      req.on("error", reject);
-      req.end();
-    });
-    await new Promise((resolve, reject) => {
-      const ps = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${ext.replace(/'/g, "''")}' -Force`]);
-      ps.on("error", reject);
-      ps.on("exit", (code) => (code === 0 ? resolve() : reject(new Error("falha ao extrair (" + code + ")"))));
-    });
+    for (const r of mudar) { const f = path.join(dest, r); feitos.push(r); fs.mkdirSync(path.dirname(f), { recursive: true }); await insistir(() => fs.writeFileSync(f, files[r])); }
+    for (const r of tirar) { feitos.push(r); await insistir(() => fs.unlinkSync(path.join(dest, r))); }
+  } catch (er) {
+    for (const r of feitos) { const f = path.join(dest, r), b = antes.get(r); try { await insistir(() => (b ? fs.writeFileSync(f, b) : fs.rmSync(f, { force: true }))); } catch (_) {} }
+    throw er;
+  }
+  return mudar.length + tirar.length;
+}
+/* atualiza por dentro do próprio app: sem .bat, sem PowerShell e sem janelas de comando */
+let atualizando = false;
+ipcMain.handle("update:install", async (e) => {
+  if (process.platform !== "win32") return { error: "A atualização automática funciona no Windows." };
+  if (atualizando) return { ok: true };
+  atualizando = true;
+  const wc = e.sender, send = (o) => { if (!wc.isDestroyed()) wc.send("update:progress", o); };
+  try {
+    let last = 0;
+    const zip = await baixar(CODE_ZIP_URL, (got, total) => { const now = Date.now(); if (now - last > 80) { last = now; send({ step: "baixar", got, total }); } });
+    send({ step: "instalar" });
     /* o zip do GitHub vem como ForeverNote-main/app/... */
-    const top = fs.readdirSync(ext).map((n) => path.join(ext, n)).find((p) => fs.statSync(p).isDirectory());
-    const srcApp = top && path.join(top, "app");
-    if (!srcApp || !fs.existsSync(path.join(srcApp, "main.js"))) return { error: "pacote de atualização inválido" };
-    const destApp = app.getAppPath();              // <instalação>/resources/app
-    const exe = process.execPath;                   // <instalação>/ForeverNote.exe
-    const q = (s) => '"' + s + '"';
-    /* ping no lugar de timeout (funciona sem console); start desacopla o app; a janela roda escondida e o .bat se apaga no fim */
-    const batContent = [
-      "@echo off",
-      "chcp 65001 >nul",
-      'taskkill /im "ForeverNote.exe" /f >nul 2>&1',
-      "ping -n 3 127.0.0.1 >nul",
-      `robocopy ${q(srcApp)} ${q(destApp)} /MIR /NFL /NDL /NJH /NJS /NP >nul`,
-      `start "" ${q(exe)}`,
-      `rmdir /s /q ${q(dir)} >nul 2>&1`,
-      '(goto) 2>nul & del "%~f0"'
-    ].join("\r\n") + "\r\n";
-    const bat = path.join(os.tmpdir(), "fn-update-" + Date.now() + ".bat");
-    fs.writeFileSync(bat, batContent, "latin1");
-    setTimeout(() => {
-      try { spawn("cmd.exe", ["/c", bat], { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch (er) {}
-      app.isQuitting = true; app.quit();
-    }, 400);
+    const files = {};
+    Object.entries(lerZip(zip)).forEach(([name, data]) => { const m = /^[^/]+\/app\/(.+)$/.exec(name); if (m && !m[1].split("/").includes("..")) files[m[1]] = data; });
+    if (!files["main.js"] || !files["preload.js"] || !files["package.json"] || !files["renderer/index.html"] || !files["renderer/app.js"]) throw new Error("pacote de atualização inválido");
+    if (!verGt(JSON.parse(files["package.json"].toString("utf8")).version, app.getVersion())) throw new Error("a versão nova ainda está sendo publicada");
+    const dest = app.getAppPath();                   // <instalação>/resources/app
+    if (!fs.statSync(dest).isDirectory()) throw new Error("instalação não reconhecida");
+    await trocarArquivos(files, dest);
+    send({ step: "reabrir" });
+    setTimeout(() => { app.relaunch({ args: [] }); app.isQuitting = true; app.quit(); }, 450);
     return { ok: true };
-  } catch (er) { return { error: er.message }; }
+  } catch (er) { atualizando = false; return { error: er.message }; }
 });
 ipcMain.handle("whisper:transcribe", (e, wav, lang) => new Promise((resolve, reject) => {
   if (!fs.existsSync(WHISPER_BIN)) return reject(new Error("Ferramenta de transcrição não encontrada."));
@@ -850,7 +898,7 @@ app.whenReady().then(() => {
   if (process.argv.includes("--bandeja") && tray) win.once("ready-to-show", () => setTimeout(() => win.hide(), 50));
   if (process.argv.includes("--quick")) setTimeout(showQuick, 1500);
   else setTimeout(() => { if (!quick) createQuick(); }, 4000);
-  if (app.isPackaged) setTimeout(() => { checkUpdate().then((info) => { if (info && win && !win.isDestroyed()) win.webContents.send("update:available", info); }).catch(() => {}); }, 8000);
+  if (app.isPackaged) vigiarAtualizacoes();
 });
 app.on("before-quit", () => { app.isQuitting = true; });
 app.on("will-quit", () => { try { globalShortcut.unregisterAll(); } catch (e) {} });

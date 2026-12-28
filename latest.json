@@ -1,4 +1,4 @@
 {
-  "version": "2.10.1",
-  "notes": "Calendário novo, com a cara do app, nos lembretes e nos filtros. Expandir a nota ficou mais suave. E a barra da esquerda não pisca mais enquanto você digita."
+  "version": "2.10.2",
+  "notes": "Atualizar ficou rápido e sem janelas pretas na tela. O app agora percebe versões novas sozinho enquanto está aberto. E as abas Favoritas e Lembretes não piscam mais enquanto você digita."
 }
