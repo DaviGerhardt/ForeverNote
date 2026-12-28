@@ -2410,7 +2410,7 @@ function checkForUpdate(btn, m) {
    ========================================================= */
 let popEl = null, popAnchor = null;
 function closePop() {
-  closeSub();
+  closeSub(); calClose();
   if (!popEl) return;
   const p = popEl; popEl = null; popAnchor = null;
   p.classList.add("closing"); setTimeout(() => p.remove(), 140);
@@ -2776,8 +2776,8 @@ function reminderPop(btn, ids) {
   const has = notes.some((x) => x.reminder);
   const p = popover(btn, `<div class="pop-h">Lembrete${notes.length > 1 ? ` · ${plural(notes.length, "nota", "notas")}` : ""}</div>
     ${opts.map((o, i) => `<button class="mi" data-rq="${i}">${ic("clock")}${o[0]}</button>`).join("")}
-    <hr><form class="pop-form" id="remF" style="padding:6px 6px 4px;min-width:260px"><label>Data e hora<input class="field" type="datetime-local" id="remAt" value="${local(n.reminder || at(1, 9))}"></label>
-    <label>Repetir<select class="field" id="remRep"><option value="">Não repetir</option>${[["day", "Todo dia"], ["work", "Dias úteis (segunda a sexta)"], ["week", "Toda semana"], ["month", "Todo mês"]].map(([k, l]) => `<option value="${k}"${n.repeat === k ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+    <hr><form class="pop-form" id="remF" style="padding:6px 6px 4px;min-width:260px"><div class="fl-l"><span>Data e hora</span>${dateField("remAt", local(n.reminder || at(1, 9)), true)}</div>
+    <div class="fl-l"><span>Repetir</span><input type="hidden" id="remRep" value="${REPEAT[n.repeat] ? n.repeat : ""}"><div class="opts rep-opts">${[["", "Não repetir"], ["day", "Todo dia"], ["work", "Dias úteis"], ["week", "Toda semana"], ["month", "Todo mês"]].map(([k, l]) => `<button type="button" class="opt${(REPEAT[n.repeat] ? n.repeat : "") === k ? " on" : ""}" data-rep="${k}">${l}</button>`).join("")}</div></div>
     <div class="row">${has ? `<button type="button" class="btn ghost danger" id="remDel">Remover</button><span style="flex:1"></span>` : ""}<button class="btn primary">Definir</button></div></form>`);
   const set = (t) => {
     const rep = $("#remRep").value;
@@ -2786,7 +2786,10 @@ function reminderPop(btn, ids) {
     applyReminder(n, t, rep); n.updated = Date.now(); markNote(n.id); renderFoot(); renderList(); renderSidebar();
     if (t) toast("Lembrete para " + remText(n).replace(" · ", ", "));
   };
-  p.onclick = (e) => { const b = e.target.closest("[data-rq]"); if (b) set(opts[+b.dataset.rq][1]); };
+  p.onclick = (e) => {
+    const r = e.target.closest("[data-rep]"); if (r) { $("#remRep").value = r.dataset.rep; $$("[data-rep]", p).forEach((x) => x.classList.toggle("on", x === r)); return; }
+    const b = e.target.closest("[data-rq]"); if (b) set(opts[+b.dataset.rq][1]);
+  };
   $("#remF").onsubmit = (e) => { e.preventDefault(); const v = $("#remAt").value; if (v) set(new Date(v).getTime()); };
   if ($("#remDel")) $("#remDel").onclick = () => set(null);
 }
@@ -2810,6 +2813,116 @@ function checkReminders() {
   });
 }
 
+/* ---------- calendário do app (no lugar do calendário do sistema) ---------- */
+let CAL = null;
+const pad2 = (n) => String(n).padStart(2, "0");
+const ymd = (d) => d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+const calDate = (v) => { const d = v ? new Date(v.length > 10 ? v : v + "T00:00") : null; return d && !isNaN(d) ? d : null; };
+function dateText(v, time) {
+  const d = calDate(v); if (!d) return "Escolher data";
+  return d.toLocaleDateString("pt-BR", { weekday: "short", day: "numeric", month: "short", year: "numeric" }).replace(/\./g, "") + (time ? " · " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) : "");
+}
+/* campo de data: o valor fica num input escondido (mesmo formato do campo do sistema) */
+function dateField(id, v, time) { return `<input type="hidden" id="${id}" value="${esc(v || "")}"><button type="button" class="field dt${v ? "" : " none"}" data-dt="${id}"${time ? ` data-time="1"` : ""} aria-haspopup="dialog">${ic("calendar")}<span>${dateText(v, time)}</span></button>`; }
+function calClose(refocus) {
+  if (!CAL) return;
+  const { el, btn } = CAL; CAL = null; btn.classList.remove("open"); btn.removeAttribute("aria-expanded");
+  el.classList.add("closing"); setTimeout(() => el.remove(), 150);
+  if (refocus && btn.isConnected) btn.focus({ preventScroll: true });
+}
+function calCommit(d) {
+  const { btn, inp, time } = CAL; CAL.sel = d;
+  inp.value = d ? ymd(d) + (time ? "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) : "") : "";
+  btn.classList.toggle("none", !d); btn.querySelector("span").textContent = dateText(inp.value, time);
+  inp.dispatchEvent(new Event("change", { bubbles: true }));
+}
+function calPaint(dir, focus) {
+  const { el, view, sel, months } = CAL, y = view.getFullYear(), m = view.getMonth(), today = ymd(new Date()), on = sel ? ymd(sel) : "";
+  const name = (d, o) => d.toLocaleDateString("pt-BR", o).replace(".", "");
+  let g = "";
+  if (months) for (let i = 0; i < 12; i++) g += `<button type="button" class="cal-m${sel && sel.getFullYear() === y && sel.getMonth() === i ? " on" : ""}" data-cm="${i}">${name(new Date(y, i, 1), { month: "short" })}</button>`;
+  else for (let i = 0; i < 42; i++) {
+    const d = new Date(y, m, 1 - view.getDay() + i), k = ymd(d);
+    g += `<button type="button" class="cal-d${d.getMonth() !== m ? " out" : ""}${k === today ? " today" : ""}${k === on ? " on" : ""}" data-cd="${k}" tabindex="${k === (focus || on || today) ? 0 : -1}" aria-label="${name(d, { day: "numeric", month: "long", year: "numeric" })}"${k === on ? ` aria-current="date"` : ""}>${d.getDate()}</button>`;
+  }
+  el.querySelector(".cal-top").innerHTML = `<div class="cal-h"><button type="button" class="cal-t" data-ca="mode" aria-label="Escolher mês e ano">${months ? y : name(view, { month: "long" }).replace(/^./, (c) => c.toUpperCase()) + " " + y}${ic("chev-d")}</button><button type="button" class="ib sm" data-ca="prev" aria-label="${months ? "Ano" : "Mês"} anterior">${ic("chev-r")}</button><button type="button" class="ib sm" data-ca="next" aria-label="Próximo ${months ? "ano" : "mês"}">${ic("chev-r")}</button></div>
+    ${months ? "" : `<div class="cal-w">${["D", "S", "T", "Q", "Q", "S", "S"].map((x) => `<span>${x}</span>`).join("")}</div>`}<div class="cal-g${months ? " ms" : ""}${dir ? (dir > 0 ? " nx" : " pv") : ""}">${g}</div>`;
+  el.classList.toggle("months", !!months);
+  if (focus) el.querySelector(`[data-cd="${focus}"]`)?.focus({ preventScroll: true });
+  calTime();
+}
+function calTime() {
+  if (!CAL.time || !CAL.sel) return;
+  const h = pad2(CAL.sel.getHours()), mi = pad2(CAL.sel.getMinutes());
+  CAL.el.querySelectorAll("[data-ch]").forEach((i) => { if (document.activeElement !== i) i.value = i.dataset.ch === "h" ? h : mi; });
+  CAL.el.querySelectorAll("[data-ct]").forEach((b) => b.classList.toggle("on", b.dataset.ct === h + ":" + mi));
+}
+function calMove(n) { const v = CAL.view; CAL.view = CAL.months ? new Date(v.getFullYear() + n, v.getMonth(), 1) : new Date(v.getFullYear(), v.getMonth() + n, 1); calPaint(n); }
+function calPick(k) {
+  const [y, m, d] = k.split("-").map(Number), s = CAL.sel, other = m - 1 !== CAL.view.getMonth();
+  calCommit(new Date(y, m - 1, d, s ? s.getHours() : 9, s ? s.getMinutes() : 0));
+  if (!CAL.time) { calClose(true); return; }
+  const dir = other ? (new Date(y, m - 1, 1) > CAL.view ? 1 : -1) : 0;
+  CAL.view = new Date(y, m - 1, 1); calPaint(dir, k);
+}
+function calSetTime(h, m) { const d = new Date(CAL.sel || new Date()); d.setHours(((h % 24) + 24) % 24, ((m % 60) + 60) % 60, 0, 0); calCommit(d); calTime(); }
+function calOpen(btn) {
+  if (CAL) { const same = CAL.btn === btn; calClose(); if (same) return; }
+  const inp = document.getElementById(btn.dataset.dt); if (!inp) return;
+  const time = !!btn.dataset.time, sel = calDate(inp.value), base = sel || new Date();
+  const el = document.createElement("div"); el.className = "cal"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Escolher data");
+  el.innerHTML = `<div class="cal-top"></div>${time ? `<div class="cal-time"><span class="cal-clock">${ic("clock")}<input data-ch="h" inputmode="numeric" maxlength="2" autocomplete="off" aria-label="Hora"><b>:</b><input data-ch="m" inputmode="numeric" maxlength="2" autocomplete="off" aria-label="Minutos"></span><span class="cal-qs">${["09:00", "12:00", "18:00", "21:00"].map((x) => `<button type="button" data-ct="${x}">${x}</button>`).join("")}</span></div>` : ""}
+    <div class="cal-f">${time ? "" : `<button type="button" class="btn ghost" data-ca="clear">Limpar</button>`}<button type="button" class="btn ghost" data-ca="today">Hoje</button><span style="flex:1"></span>${time ? `<button type="button" class="btn primary" data-ca="ok">Pronto</button>` : ""}</div>`;
+  document.body.appendChild(el);
+  CAL = { el, btn, inp, time, sel, view: new Date(base.getFullYear(), base.getMonth(), 1), months: false };
+  btn.classList.add("open"); btn.setAttribute("aria-expanded", "true");
+  calPaint(0, ymd(base));
+  /* ao lado da janelinha do lembrete quando cabe; senão, embaixo ou em cima do campo */
+  const r = btn.getBoundingClientRect(), host = btn.closest(".pop"), w = el.offsetWidth, h = el.offsetHeight;
+  let left = r.left, top = r.bottom + 6;
+  if (host && host.offsetLeft + host.offsetWidth + 8 + w < innerWidth - 8) { left = host.offsetLeft + host.offsetWidth + 8; top = host.offsetTop + host.offsetHeight - h; }
+  else if (top + h > innerHeight - 8) top = r.top - h - 6;
+  el.style.left = Math.max(8, Math.min(left, innerWidth - w - 8)) + "px"; el.style.top = Math.max(8, Math.min(top, innerHeight - h - 8)) + "px";
+  /* os cliques aqui dentro não podem fechar a janela de trás */
+  el.addEventListener("mousedown", (e) => { e.stopPropagation(); if (!e.target.closest("input")) e.preventDefault(); });
+  el.addEventListener("click", (e) => {
+    e.stopPropagation(); const b = e.target.closest("button"); if (!b || !CAL) return;
+    if (b.dataset.cd) return calPick(b.dataset.cd);
+    if (b.dataset.cm) { CAL.view = new Date(CAL.view.getFullYear(), +b.dataset.cm, 1); CAL.months = false; return calPaint(); }
+    if (b.dataset.ct) { const [x, y] = b.dataset.ct.split(":").map(Number); document.activeElement.blur?.(); return calSetTime(x, y); }
+    const a = b.dataset.ca;
+    if (a === "prev" || a === "next") calMove(a === "next" ? 1 : -1);
+    else if (a === "mode") { CAL.months = !CAL.months; calPaint(); }
+    else if (a === "today") { CAL.months = false; const n = new Date(); CAL.view = new Date(n.getFullYear(), n.getMonth(), 1); calPick(ymd(n)); }
+    else if (a === "clear") { calCommit(null); calClose(true); }
+    else if (a === "ok") calClose(true);
+  });
+  el.addEventListener("input", (e) => {
+    const i = e.target; i.value = i.value.replace(/\D/g, ""); if (!i.value || !CAL) return;
+    const isH = i.dataset.ch === "h", v = Math.min(+i.value, isH ? 23 : 59), s = CAL.sel || new Date();
+    if (v !== +i.value) i.value = pad2(v);
+    calSetTime(isH ? v : s.getHours(), isH ? s.getMinutes() : v);
+    if (isH && i.value.length === 2) el.querySelector(`[data-ch="m"]`).focus();
+  });
+  el.addEventListener("focusin", (e) => { if (e.target.dataset.ch) e.target.select(); });
+  el.addEventListener("focusout", (e) => { if (e.target.dataset.ch) setTimeout(() => CAL && calTime(), 0); });
+  const step = (i, n) => { const s = CAL.sel || new Date(), isH = i.dataset.ch === "h"; calSetTime(s.getHours() + (isH ? n : 0), isH ? s.getMinutes() : (Math.round(s.getMinutes() / 5) + n) * 5); i.value = pad2(isH ? CAL.sel.getHours() : CAL.sel.getMinutes()); };
+  el.addEventListener("wheel", (e) => { const i = e.target.closest("[data-ch]"); if (i) { e.preventDefault(); step(i, e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") return;
+    e.stopPropagation(); const t = e.target;
+    if (t.dataset.ch) { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(t, e.key === "ArrowUp" ? 1 : -1); t.select(); } else if (e.key === "Enter") { e.preventDefault(); calClose(true); } return; }
+    if (e.key === "PageUp" || e.key === "PageDown") { e.preventDefault(); calMove(e.key === "PageDown" ? 1 : -1); return; }
+    const n = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key]; if (!n || !t.dataset.cd) return;
+    e.preventDefault(); const d = calDate(t.dataset.cd); d.setDate(d.getDate() + n);
+    const v = new Date(d.getFullYear(), d.getMonth(), 1), dir = Math.sign(v - CAL.view); CAL.view = v; calPaint(dir, ymd(d));
+  });
+}
+document.addEventListener("click", (e) => { const b = e.target.closest?.("[data-dt]"); if (b) calOpen(b); });
+document.addEventListener("mousedown", (e) => { if (CAL && !CAL.el.contains(e.target) && !CAL.btn.contains(e.target)) calClose(); }, true);
+document.addEventListener("keydown", (e) => { if (CAL && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); calClose(true); } }, true);
+addEventListener("resize", () => { if (CAL && !CAL.el.contains(document.activeElement)) calClose(); });
+
 /* ---------- filtrar e classificar ---------- */
 function filterModal() {
   const f = JSON.parse(JSON.stringify(S.filter));
@@ -2821,7 +2934,7 @@ function filterModal() {
     <div class="fsec"><div class="fl">${ic("flag")}Prioridade</div><div class="opts">${[3, 2, 1, 0].map((p) => `<button type="button" class="opt p${p}${f.prio.includes(p) ? " on" : ""}" data-fp="${p}">${p ? ic("flag") : ""}${PRIO[p]}<span class="n">${pc[p]}</span></button>`).join("")}</div></div>
     <div class="fsec"><div class="fl">${ic("video")}Etapa do vídeo</div><div class="opts">${STAGES.map((st) => `<button type="button" class="opt opt-stage${f.stage.includes(st.k) ? " on" : ""}" data-fs="${st.k}" style="--sc:${st.c}">${stageDot(st)}${st.label}<span class="n">${sc[st.k] || 0}</span></button>`).join("")}</div></div>
     <div class="fsec"><div class="fl">${ic("calendar")}Data de criação</div><div class="opts">${[["any", "Qualquer data"], ["today", "Hoje"], ["7", "Últimos 7 dias"], ["30", "Últimos 30 dias"], ["custom", "Personalizado"]].map(([v, l]) => `<button type="button" class="opt${f.created === v ? " on" : ""}" data-fc="${v}">${l}</button>`).join("")}</div>
-      ${f.created === "custom" ? `<div class="dates"><label>De<input class="field" type="date" id="fFrom" value="${f.from}"></label><label>Até<input class="field" type="date" id="fTo" value="${f.to}"></label></div>` : ""}</div>
+      ${f.created === "custom" ? `<div class="dates"><div class="fl-l"><span>De</span>${dateField("fFrom", f.from)}</div><div class="fl-l"><span>Até</span>${dateField("fTo", f.to)}</div></div>` : ""}</div>
     <div class="fsec"><div class="fl">${ic("check")}Mostrar só notas</div><div class="opts">${[["fav", "star", "Favoritas"], ["reminder", "bell", "Com lembrete"], ["img", "image", "Com imagens"], ["link", "link", "Com links"]].map(([k, i, l]) => `<button type="button" class="opt${f[k] ? " on" : ""}" data-fb="${k}">${ic(i)}${l}</button>`).join("")}</div></div>`;
   const count = () => { const keep = S.filter; S.filter = f; const c = visibleNotes().length; S.filter = keep; return c; };
   const m = modal(`<div class="m-head"><div class="m-ic">${ic("filter")}</div><h2>Filtrar notas</h2><button class="ib" id="fX" aria-label="Fechar">${ic("x")}</button></div>
@@ -3508,7 +3621,7 @@ async function restoreModal(tab) {
 function setExpanded(on) {
   S.expanded = on; $("#app").classList.toggle("expanded", on);
   const b = $("#btnExpand"); if (b) { b.innerHTML = ic(on ? "uncollapse" : "collapse"); b.title = (on ? "Mostrar cadernos e lista" : "Expandir nota") + " (Ctrl+Shift+E)"; }
-  saveSession(); setTimeout(layoutToolbar, 340);
+  saveSession(); setTimeout(layoutToolbar, 400);
 }
 async function setFullscreen(on) { await api.setFullscreen(on); applyFullscreen(on); }
 function applyFullscreen(on) {
@@ -3516,7 +3629,7 @@ function applyFullscreen(on) {
   const b = $("#btnFull"); if (b) { b.innerHTML = ic(on ? "shrink" : "expand"); b.title = on ? "Sair da tela cheia (Esc)" : "Tela cheia (F11)"; }
   if (on && !S.expanded) { S._expBeforeFs = true; setExpanded(true); }
   if (!on && S._expBeforeFs) { S._expBeforeFs = false; setExpanded(false); }
-  setTimeout(layoutToolbar, 340);
+  setTimeout(layoutToolbar, 400);
 }
 api.onFullscreen((v) => applyFullscreen(v));
 

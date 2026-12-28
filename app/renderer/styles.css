@@ -92,8 +92,10 @@ kbd{font:11px var(--mono);color:var(--faint);padding:1px 6px;border:1px solid va
 @keyframes tabIn{from{opacity:0;transform:translateY(8px) scale(.9);max-width:0}to{opacity:1;transform:none;max-width:220px}}
 
 /* ---------- corpo ---------- */
-.body{height:calc(100% - var(--tbh));display:grid;grid-template-columns:var(--sw) var(--lw) minmax(0,1fr);transition:grid-template-columns .32s var(--ease)}
-.app.expanded .body{grid-template-columns:0px 0px minmax(0,1fr)}
+.body{height:calc(100% - var(--tbh));display:grid;grid-template-columns:var(--sw) var(--lw) minmax(0,1fr);transition:margin-left .38s cubic-bezier(.4,0,.2,1)}
+/* expandir a nota: as colunas deslizam inteiras para fora, com a largura fixa (sem espremer o texto dos cartões) */
+.app.expanded .body{margin-left:calc(-1*(var(--sw) + var(--lw)))}
+.app.expanded.tplmode .body{margin-left:calc(-1*var(--sw))}
 .app.expanded .sidebar,.app.expanded .list{opacity:0;pointer-events:none}
 .sidebar,.list{transition:opacity .22s var(--ease);min-width:0;overflow:hidden}
 .drawer-scrim{display:none}
@@ -337,6 +339,56 @@ mark{background:var(--accent-soft);color:var(--accent);border-radius:3px;padding
 .field{height:36px;padding:0 11px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);outline:none;transition:border-color var(--dur),box-shadow var(--dur);width:100%}
 .field:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .pop-form .row{display:flex;gap:8px;justify-content:flex-end}
+.fl-l{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:5px;min-width:0}
+.dates .fl-l{flex:1;min-width:160px}
+.rep-opts{max-width:290px;gap:5px}
+.rep-opts .opt{height:29px;padding:0 11px;font-size:12.5px}
+/* calendário do app */
+.field.dt{display:flex;align-items:center;gap:9px;text-align:left;color:var(--fg);font-size:13.5px;cursor:pointer}
+.field.dt span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.field.dt svg.i{width:16px;height:16px;color:var(--muted)}
+.field.dt.none{color:var(--faint)}
+.field.dt:hover{border-color:var(--faint)}
+.field.dt.open{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field.dt.open svg.i{color:var(--accent)}
+.cal{position:fixed;z-index:70;width:292px;max-width:calc(100vw - 16px);padding:12px;border-radius:var(--r-xl);border:1px solid color-mix(in srgb,var(--fg) 12%,transparent);background:color-mix(in srgb,var(--raised) 82%,transparent);backdrop-filter:blur(24px) saturate(1.5);-webkit-backdrop-filter:blur(24px) saturate(1.5);box-shadow:var(--shadow);user-select:none;-webkit-user-select:none;animation:dropIn .28s var(--spring)}
+.cal.closing{animation:dropOut .15s var(--ease) forwards;pointer-events:none}
+.cal-h{display:flex;align-items:center;gap:2px;margin-bottom:6px}
+.cal-t{flex:1;display:flex;align-items:center;gap:5px;height:30px;padding:0 8px;border-radius:var(--r-sm);font:600 14.5px var(--display);text-align:left;transition:background var(--dur)}
+.cal-t::first-letter{text-transform:uppercase}
+.cal-t:hover{background:var(--hover)}
+.cal-t svg.i{width:15px;height:15px;color:var(--muted);transition:transform .25s var(--ease)}
+.cal.months .cal-t svg.i{transform:rotate(180deg)}
+.cal-h [data-ca="prev"] svg{rotate:180deg}
+.cal-w,.cal-g{display:grid;grid-template-columns:repeat(7,1fr);justify-items:center}
+.cal-w{color:var(--faint);font-size:11px;font-weight:600;padding:2px 0 4px}
+.cal-g{row-gap:2px}
+.cal-g.ms{grid-template-columns:repeat(3,1fr);gap:6px;min-height:236px;align-content:center;justify-items:stretch}
+.cal-g.nx{animation:calNx .26s var(--ease)}.cal-g.pv{animation:calPv .26s var(--ease)}
+@keyframes calNx{from{opacity:0;transform:translateX(16px)}to{opacity:1;transform:none}}
+@keyframes calPv{from{opacity:0;transform:translateX(-16px)}to{opacity:1;transform:none}}
+.cal-d{width:34px;height:34px;border-radius:50%;font-size:13px;font-variant-numeric:tabular-nums;position:relative;transition:background .15s,color .15s,transform .2s var(--spring)}
+.cal-d:hover,.cal-m:hover{background:var(--press)}
+.cal-d:active{transform:scale(.9)}
+.cal-d.out{color:var(--faint);opacity:.65}
+.cal-d.today{color:var(--accent);font-weight:700}
+.cal-d.today::after{content:"";position:absolute;left:50%;bottom:4px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor}
+.cal-d.on,.cal-m.on{background:var(--accent);color:var(--on-accent);font-weight:650;opacity:1}
+.cal-d.on{box-shadow:0 5px 14px -5px var(--accent)}
+.cal-m{height:44px;border-radius:var(--r);font-size:13px;text-transform:capitalize;transition:background .15s}
+.cal-d:focus-visible,.cal-m:focus-visible,.cal-t:focus-visible{outline:2px solid var(--accent-ring);outline-offset:1px}
+.cal-time{display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--fg) 9%,transparent)}
+.cal-clock{display:flex;align-items:center;height:34px;padding:0 5px 0 8px;border-radius:var(--r);background:var(--hover);flex:none}
+.cal-clock svg.i{width:15px;height:15px;color:var(--muted);margin-right:4px}
+.cal-clock input{width:26px;height:26px;padding:0;border:0;border-radius:6px;background:none;text-align:center;font-weight:600;font-size:14px;font-variant-numeric:tabular-nums;outline:none}
+.cal-clock input:focus{background:var(--accent-soft);color:var(--accent)}
+.cal-qs{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:2px}
+.cal-qs button{height:28px;border-radius:8px;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;transition:background .15s,color .15s}
+.cal-qs button:hover{background:var(--press);color:var(--fg)}
+.cal-qs button.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.cal-f{display:flex;align-items:center;gap:4px;margin-top:10px}
+.cal-f .btn{height:32px;padding:0 12px;font-size:13px}
+.cal-f .btn.ghost{color:var(--accent)}
 .link-card{display:flex;align-items:center;gap:4px;padding:4px 4px 4px 10px;min-width:0;max-width:420px}
 .link-card .u{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font-size:13px;padding-right:6px}
 .suggest{position:absolute;left:0;bottom:calc(100% + 6px);background:var(--raised);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:4px;min-width:180px;animation:dropIn .15s var(--ease);z-index:5}
@@ -399,7 +451,8 @@ mark{background:var(--accent-soft);color:var(--accent);border-radius:3px;padding
 @media (max-width:980px){
   :root{--lw:290px}
   .body{grid-template-columns:var(--lw) minmax(0,1fr)}
-  .app.expanded .body{grid-template-columns:0px minmax(0,1fr)}
+  .app.expanded .body{margin-left:calc(-1*var(--lw))}
+  .app.expanded.tplmode .body{margin-left:0}
   .sidebar{position:fixed;left:0;top:var(--tbh);bottom:0;width:272px;z-index:30;transform:translateX(-102%);transition:transform .28s var(--ease),opacity .2s;box-shadow:var(--shadow);border-radius:0 var(--r-lg) var(--r-lg) 0}
   .app.drawer .sidebar{transform:none}
   .drawer-scrim{display:block;position:fixed;inset:var(--tbh) 0 0 0;background:rgba(10,14,24,.3);z-index:25;opacity:0;pointer-events:none;transition:opacity .25s}
@@ -448,8 +501,6 @@ html.no-anim *,html.no-anim *::before,html.no-anim *::after{animation-duration:.
 .search{transition:border-color var(--dur),box-shadow var(--dur),transform .25s var(--spring)}
 .search:focus-within{transform:scale(1.015)}
 .editor-pane,.list,.sidebar{transition:opacity .3s var(--ease),transform .4s var(--ease)}
-.app.expanded .sidebar{transform:translateX(-30px)}
-.app.expanded .list{transform:translateX(-20px)}
 /* abertura do app */
 .app.booting .sidebar{animation:bootL .6s var(--ease) both}
 .app.booting .list{animation:bootL .6s var(--ease) .08s both}
@@ -1034,7 +1085,7 @@ html.no-anim *,html.no-anim *::before,html.no-anim *::after{animation-duration:.
 @media (max-width:640px){
   .titlebar{display:none}
   .body{height:100%;grid-template-columns:1fr}
-  .app.expanded .body{grid-template-columns:1fr}
+  .app.expanded .body,.app.expanded.tplmode .body{margin-left:0}
   .app.expanded .list{opacity:1;pointer-events:auto}
   .sidebar{top:0;width:86vw;max-width:330px;border-radius:0 var(--r-xl) var(--r-xl) 0}
   .drawer-scrim{inset:0}
